@@ -18,7 +18,27 @@ Result *begin_test(const char *fmt, ...)
     va_end(ap);
     S.cur = r;
     SDL_Log("== SCENE %s", r->name);   /* if the console or emulator hangs, the log says in which one */
+#ifndef GPU_SUITE_CEMU   /* Cemu is sensitive to the memory layout and crashes later on with these file writes */
+    dump_results(r->name);             /* and on the console, the SD card does: the last line is the running scene */
+#endif
     return r;
+}
+
+void dump_results(const char *running)
+{
+    FILE *f = fopen("fs:/vol/external01/gpu_suite.txt", "w");
+    if (!f) {
+        return;
+    }
+    int failed = 0, skipped = 0;
+    for (int i = 0; i < S.nres; i++) {
+        const Result *r = &S.res[i];
+        failed += !r->pass;
+        skipped += r->skipped;
+        fprintf(f, "%s %s%s%s\n", r->skipped ? "SKIP" : r->pass ? "PASS" : "FAIL", r->name, r->msg[0] ? ": " : "", r->msg);
+    }
+    fprintf(f, "%d results, %d failed, %d skipped\n%s\n", S.nres, failed, skipped, running);
+    fclose(f);
 }
 
 void fail(const char *fmt, ...)

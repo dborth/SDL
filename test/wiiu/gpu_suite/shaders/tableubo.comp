@@ -1,0 +1,12 @@
+#version 450
+// A constant array next to the uniform block of SDL slot 0.
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) writeonly buffer Out { uint o[]; };
+layout(std140, binding = 0) uniform U { uvec4 add; };
+void main()
+{
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= 64u) return;
+    const uint a[8] = uint[8](5u, 9u, 2u, 7u, 0x80000001u, 3u, 8u, 1u);
+    o[i] = a[i & 7u] + add.x;
+}

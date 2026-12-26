@@ -1,0 +1,10 @@
+#version 450
+// A gradient of the texel coordinates.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0, rgba8) writeonly uniform image2D o;
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(o);
+    if (t.x >= size.x || t.y >= size.y) return;
+    imageStore(o, t, vec4(float(t.x), float(t.y), 64.0, 255.0) / 255.0);
+}

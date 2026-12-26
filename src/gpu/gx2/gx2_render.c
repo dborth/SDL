@@ -681,14 +681,14 @@ static void GX2D_BindFragmentStorageBuffers(SDL_GPUCommandBuffer *commandBuffer,
 
 /* Writes the descriptor of a read-only buffer into resource `unit` of the vertex or pixel stage.
  * Layout (AMD R700 ISA, valid buffer): address, size - 1, {stride 4, 32-bit uint data, big-endian words}, request size 1, type "buffer". */
-static void EmitStorageBuffer(const void *data, Uint32 size, Uint32 unit, bool vertex)
+static void EmitStorageBuffer(const void *data, Uint32 size, Uint32 format, Uint32 unit, bool vertex)
 {
     static __attribute__((aligned(64))) Uint32 packet[16];
     packet[0] = 0xC0076D00u;                                  /* PM4 type 3, SET_RESOURCE, 1 + 7 words */
     packet[1] = vertex ? 0x460u + 7u * unit : 7u * unit;      /* offset of the resource inside the bank */
     packet[2] = OSEffectiveToPhysical((uint32_t)(uintptr_t)data);
     packet[3] = size - 1u;
-    packet[4] = (4u << 8) | (13u << 20) | (1u << 26) | (2u << 30);   /* stride 4, FMT_32, NUM_FORMAT_INT, ENDIAN_8IN32 */
+    packet[4] = (4u << 8) | (format << 20) | (1u << 26) | (2u << 30);   /* stride 4, data format, NUM_FORMAT_INT, ENDIAN_8IN32 */
     packet[5] = 1u;
     packet[6] = 0;
     packet[7] = 0;
@@ -731,19 +731,19 @@ static void ApplyStorage(GX2DCommandBuffer *cb, const GX2DShader *sh, bool verte
     for (Uint32 k = 0; k < sh->num_storage_buffers; k++, unit++) {
         const GX2DBuffer *b = bufs[k];
         if (b && b->data && (b->size & ~3u) != 0) {
-            EmitStorageBuffer(b->data, b->size & ~3u, unit, vertex);
+            EmitStorageBuffer(b->data, b->size & ~3u, GX2D_FETCH_32, unit, vertex);
         } else {
             WarnUnboundStorage(r);
-            EmitStorageBuffer(r->null_buffer, GX2D_NULL_BUFFER_SIZE, unit, vertex);
+            EmitStorageBuffer(r->null_buffer, GX2D_NULL_BUFFER_SIZE, GX2D_FETCH_32, unit, vertex);
         }
     }
 }
 
 /* ---------- uniforms ---------- */
 
-static void PushUniform(GX2DCommandBuffer *cb, GX2DUniformSlot *slots, bool vertex, Uint32 slot, const void *data, Uint32 len)
+static void PushUniformBlock(GX2DCommandBuffer *cb, GX2DUniformSlot *slots, const GX2UniformBlock *blocks, Uint32 num_blocks,
+                             Uint32 slot, const void *data, Uint32 len)
 {
-    GX2DPipeline *p = cb->pipeline;
     if (slot >= GX2D_MAX_STAGE_UBO) {
         return;
     }
@@ -751,19 +751,9 @@ static void PushUniform(GX2DCommandBuffer *cb, GX2DUniformSlot *slots, bool vert
     /* SDL allows pushing uniforms before binding the pipeline: then the block size is unknown (`len` is used;
        when the pipeline is bound the slot is marked pending again). */
     /* the SDL slot is the GLSL binding, which CafeGLSL stores in uniformBlocks[i].offset (the array order is alphabetical) */
-    if (!p) {
-        blocksz = 0;
-    } else if (vertex) {
-        for (uint32_t i = 0; i < p->vs->vs->uniformBlockCount; i++) {
-            if (p->vs->vs->uniformBlocks[i].offset == slot) {
-                blocksz = p->vs->vs->uniformBlocks[i].size;
-            }
-        }
-    } else {
-        for (uint32_t i = 0; i < p->fs->ps->uniformBlockCount; i++) {
-            if (p->fs->ps->uniformBlocks[i].offset == slot) {
-                blocksz = p->fs->ps->uniformBlocks[i].size;
-            }
+    for (Uint32 i = 0; i < num_blocks; i++) {
+        if (blocks[i].offset == slot) {
+            blocksz = blocks[i].size;
         }
     }
     Uint32 total = SDL_max(len, blocksz);
@@ -798,6 +788,18 @@ static void PushUniform(GX2DCommandBuffer *cb, GX2DUniformSlot *slots, bool vert
     slots[slot].ptr = dst;
     slots[slot].size = SDL_max(blocksz, ((total + 15) & ~15u));
     slots[slot].dirty = true;
+}
+
+static void PushUniform(GX2DCommandBuffer *cb, GX2DUniformSlot *slots, bool vertex, Uint32 slot, const void *data, Uint32 len)
+{
+    GX2DPipeline *p = cb->pipeline;
+    if (!p) {
+        PushUniformBlock(cb, slots, NULL, 0, slot, data, len);
+    } else if (vertex) {
+        PushUniformBlock(cb, slots, p->vs->vs->uniformBlocks, p->vs->vs->uniformBlockCount, slot, data, len);
+    } else {
+        PushUniformBlock(cb, slots, p->fs->ps->uniformBlocks, p->fs->ps->uniformBlockCount, slot, data, len);
+    }
 }
 
 static void GX2D_PushVertexUniformData(SDL_GPUCommandBuffer *commandBuffer, Uint32 slot, const void *data, Uint32 len)
@@ -842,6 +844,22 @@ static void ApplyDrawState(GX2DCommandBuffer *cb)
         if (slot < GX2D_MAX_STAGE_UBO && cb->fubo[slot].ptr && cb->fubo[slot].dirty) {
             GX2SetPixelUniformBlock(slot, cb->fubo[slot].size, cb->fubo[slot].ptr);
             cb->fubo[slot].dirty = false;
+        }
+    }
+    /* constant arrays: after the application's uniforms, whose slot they may share, so those are set again next time */
+    const GX2DShader *stages[2] = {p->vs, p->fs};
+    for (int s = 0; s < 2; s++) {
+        const GX2DConstants *c = &stages[s]->constants;
+        if (!c->data) {
+            continue;
+        }
+        if (s == 0) {
+            GX2SetVertexUniformBlock(c->slot, c->size, c->data);
+        } else {
+            GX2SetPixelUniformBlock(c->slot, c->size, c->data);
+        }
+        if (c->slot < GX2D_MAX_STAGE_UBO) {
+            (s == 0 ? cb->vubo : cb->fubo)[c->slot].dirty = true;
         }
     }
     if (cb->vstorage_dirty) {

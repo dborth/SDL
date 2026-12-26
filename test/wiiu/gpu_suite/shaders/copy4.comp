@@ -1,0 +1,13 @@
+#version 450
+// Copies p.x words reading four at a time: the last words of the buffer included.
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer In { uvec4 i[]; };
+layout(std430, binding = 1) writeonly buffer Out { uint o[]; };
+layout(std140, binding = 0) uniform U { uvec4 p; };
+void main() {
+    uint n = gl_GlobalInvocationID.x;
+    if (n < p.x / 4u) {
+        uvec4 v = i[n];
+        o[n * 4u] = v.x; o[n * 4u + 1u] = v.y; o[n * 4u + 2u] = v.z; o[n * 4u + 3u] = v.w;
+    }
+}

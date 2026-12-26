@@ -1,0 +1,11 @@
+#version 450
+// A post-process: the input texture with its channels rotated, (r, g, b) -> (g, b, r).
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D tex;
+layout(binding = 1, rgba8) writeonly uniform image2D o;
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(o);
+    if (t.x >= size.x || t.y >= size.y) return;
+    imageStore(o, t, vec4(texelFetch(tex, t, 0).gbr, 1.0));
+}

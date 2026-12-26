@@ -1,0 +1,14 @@
+#version 450
+// A quad as 6 vertices of 3 floats and a color packed in one uint, always the same uint: 0xffff0000.
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) writeonly buffer Out { uint v[]; };
+void main() {
+    uint n = gl_GlobalInvocationID.x;
+    if (n >= 6u) return;
+    float x = (n == 1u || n == 2u || n == 4u) ? 1.0 : -1.0;
+    float y = (n == 2u || n == 4u || n == 5u) ? 1.0 : -1.0;
+    v[n * 4u] = floatBitsToUint(x);
+    v[n * 4u + 1u] = floatBitsToUint(y);
+    v[n * 4u + 2u] = floatBitsToUint(0.5);
+    v[n * 4u + 3u] = 0xffff0000u;
+}

@@ -1,0 +1,24 @@
+#version 450
+// As verts.comp, but long: 65536 invocations loop p.x times and only the first 96 write vertices (of color alpha 1).
+// A 4x4 grid of quads covering the screen, as Vtx vertices (3 floats of position, 4 of color). Left half: color a, right: b.
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) writeonly buffer Out { uint v[]; };
+layout(std140, binding = 0) uniform U { vec4 a; vec4 b; uvec4 p; };
+void main() {
+    uint n = gl_GlobalInvocationID.x;
+    uint x0 = n;
+    for (uint i = 0u; i < p.x; i++) x0 = x0 * 1664525u + 1013904223u;
+    if (n >= 96u) { v[672u + n - 96u] = x0; return; }
+    uint quad = n / 6u, k = n % 6u;
+    float x = float(quad % 4u) + ((k == 1u || k == 2u || k == 4u) ? 1.0 : 0.0);
+    float y = float(quad / 4u) + ((k == 2u || k == 4u || k == 5u) ? 1.0 : 0.0);
+    vec4 c = (quad % 4u) < 2u ? a : b;
+    uint at = n * 7u;
+    v[at] = floatBitsToUint(x * 0.5 - 1.0);
+    v[at + 1u] = floatBitsToUint(y * 0.5 - 1.0);
+    v[at + 2u] = floatBitsToUint(0.5);
+    v[at + 3u] = floatBitsToUint(c.r);
+    v[at + 4u] = floatBitsToUint(c.g);
+    v[at + 5u] = floatBitsToUint(c.b);
+    v[at + 6u] = floatBitsToUint(x0 == 0xffffffffu ? 0.5 : 1.0);
+}

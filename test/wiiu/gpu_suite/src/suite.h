@@ -56,6 +56,8 @@ typedef struct VtxU8
 Result *begin_test(const char *fmt, ...);
 void fail(const char *fmt, ...);
 void skip(const char *fmt, ...);
+/* Writes all the results so far to the SD card, with `running` as the last line. */
+void dump_results(const char *running);
 #define CK(cond, ...)           \
     do {                        \
         if (!(cond)) {          \

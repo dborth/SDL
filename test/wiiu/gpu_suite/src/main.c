@@ -20,6 +20,18 @@ static void SDLCALL log_out(void *ud, int cat, SDL_LogPriority pr, const char *m
     OSReport(buf);
 }
 
+/* An SDL assert (the device is created in debug mode) fails the running scene instead of aborting the suite. */
+static SDL_AssertState SDLCALL on_assert(const SDL_AssertData *data, void *userdata)
+{
+    (void)userdata;
+    SDL_Log("ASSERT %s (%s:%d)", data->condition, data->filename, data->linenum);
+    fail("SDL assert: %.140s", data->condition);
+    if (S.cur) {
+        dump_results(S.cur->name);
+    }
+    return SDL_ASSERTION_IGNORE;
+}
+
 void scenes_init(void);
 void scenes_run_all(void);
 
@@ -436,6 +448,7 @@ int main(int argc, char **argv)
     SDL_Window *drc = SDL_CreateWindowWithProperties(wp);
     SDL_DestroyProperties(wp);
 
+    SDL_SetAssertionHandler(on_assert, NULL);
     S.dev = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_PRIVATE, true, "gx2");
     if (!tv || !S.dev || !SDL_ClaimWindowForGPUDevice(S.dev, tv)) {
         SDL_Log("ERROR: %s", SDL_GetError());
@@ -449,6 +462,7 @@ int main(int argc, char **argv)
     /* pruebas */
     scenes_init();
     scenes_run_all();
+    dump_results("finished");
 
     /* screen resources */
     begin_test("INIT SCREEN");

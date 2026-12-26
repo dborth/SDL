@@ -1,0 +1,21 @@
+#version 450
+// A 4x4 grid of quads covering the screen, as Vtx vertices (3 floats of position, 4 of color). Left half: color a, right: b.
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) writeonly buffer Out { uint v[]; };
+layout(std140, binding = 0) uniform U { vec4 a; vec4 b; };
+void main() {
+    uint n = gl_GlobalInvocationID.x;
+    if (n >= 96u) return;
+    uint quad = n / 6u, k = n % 6u;
+    float x = float(quad % 4u) + ((k == 1u || k == 2u || k == 4u) ? 1.0 : 0.0);
+    float y = float(quad / 4u) + ((k == 2u || k == 4u || k == 5u) ? 1.0 : 0.0);
+    vec4 c = (quad % 4u) < 2u ? a : b;
+    uint at = n * 7u;
+    v[at] = floatBitsToUint(x * 0.5 - 1.0);
+    v[at + 1u] = floatBitsToUint(y * 0.5 - 1.0);
+    v[at + 2u] = floatBitsToUint(0.5);
+    v[at + 3u] = floatBitsToUint(c.r);
+    v[at + 4u] = floatBitsToUint(c.g);
+    v[at + 5u] = floatBitsToUint(c.b);
+    v[at + 6u] = floatBitsToUint(1.0);
+}

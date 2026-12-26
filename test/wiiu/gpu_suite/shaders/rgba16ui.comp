@@ -1,0 +1,8 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0, rgba16ui) writeonly uniform uimage2D o;
+void main()
+{
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    imageStore(o, t, uvec4(uint(t.x) * 1000u, uint(t.y), 0xaabbu, 65535u));
+}

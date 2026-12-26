@@ -1,0 +1,10 @@
+#version 450
+// binding 0: sampled texture, binding 1: output
+layout(local_size_x = 64) in;
+layout(binding = 0) uniform sampler2D tex;
+layout(std430, binding = 1) writeonly buffer Out { uint o[]; };
+void main() {
+    uint n = gl_GlobalInvocationID.x;
+    uvec4 c = uvec4(texelFetch(tex, ivec2(int(n % 8u), int(n / 8u)), 0) * 255.0 + 0.5);
+    o[n] = c.r | (c.g << 8) | (c.b << 16) | (c.a << 24);
+}

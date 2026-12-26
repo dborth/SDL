@@ -18,7 +18,9 @@ if ! git -C "$DIR/repo" cat-file -e "$COMMIT^{commit}" 2>/dev/null; then
   git init -q "$DIR/repo"
   git -C "$DIR/repo" fetch --progress --depth 1 https://github.com/lousyphreak/CafeGLSL.git "$COMMIT"
 fi
-git -C "$DIR/repo" checkout -q "$COMMIT"
+git -C "$DIR/repo" checkout -q -f "$COMMIT"   # -f: drops a previously applied patch
+# Our changes: the hidden uniform block out of binding 0, and more image formats for imageStore.
+git -C "$DIR/repo" apply "$HERE/cafeglsl-wiiu.patch"
 
 MESON_ARGS=(-Db_sanitize=none -Dtools=glsl -Dvulkan-drivers= -Dgallium-drivers=r600 -Db_lundef=false -Dglx=disabled -Degl=disabled -Dplatforms= -Dllvm=disabled --buildtype=release)
 if command -v flex >/dev/null && command -v bison >/dev/null && command -v meson >/dev/null && command -v ninja >/dev/null; then

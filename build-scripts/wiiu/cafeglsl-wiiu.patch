@@ -1,0 +1,135 @@
+diff --git a/cafecompiler/CafeGLSLCompiler.h b/cafecompiler/CafeGLSLCompiler.h
+index 452603d..b7c3e31 100644
+--- a/cafecompiler/CafeGLSLCompiler.h
++++ b/cafecompiler/CafeGLSLCompiler.h
+@@ -79,6 +79,11 @@ typedef enum GLSLComputeFormat {
+    GLSL_COMPUTE_FORMAT_R32UI = 9,
+    GLSL_COMPUTE_FORMAT_RG16F = 10,
+    GLSL_COMPUTE_FORMAT_RG32F = 11,
++   GLSL_COMPUTE_FORMAT_RGBA8_SNORM = 12,
++   GLSL_COMPUTE_FORMAT_RGBA8UI = 14,
++   GLSL_COMPUTE_FORMAT_RGBA8I = 15,
++   GLSL_COMPUTE_FORMAT_RGBA16UI = 16,
++   GLSL_COMPUTE_FORMAT_RGBA16I = 17,
+    /* Buffer read widths use native GX2 data formats. Zero preserves the legacy
+     * four-DWORD descriptor; images retain the format values above. */
+    GLSL_COMPUTE_FORMAT_BUFFER_R32 = 13,
+diff --git a/cafecompiler/cafe_compiler.cpp b/cafecompiler/cafe_compiler.cpp
+index ac6a9a2..1b32ab6 100644
+--- a/cafecompiler/cafe_compiler.cpp
++++ b/cafecompiler/cafe_compiler.cpp
+@@ -55,7 +55,9 @@ constexpr unsigned kMaxSamplers = 18;
+ constexpr unsigned kMaxReadonlyBuffers = 16;
+ constexpr unsigned kLatteResourceBase = 0x80;
+ constexpr const char *kDefaultUniformBlockName = "__cafe_loose_uniforms";
+-constexpr unsigned kDefaultUniformBlockBinding = 0;
++/* The non-block uniforms (hidden constant tables among them) take a bank out of the application's way, so that uniform block
++ * binding 0 stays usable. */
++constexpr unsigned kDefaultUniformBlockBinding = 14;
+ 
+ struct UniformBlockInfo {
+    std::string name;
+@@ -284,9 +286,9 @@ static bool AssignUniformBlockBindings(nir_shader *nir,
+             return false;
+          }
+          if (used[block->Binding]) {
+-            diagnostics = block->Binding == kDefaultUniformBlockBinding ?
+-               "Uniform block binding 0 is reserved for non-block uniforms in "
+-               "shaders that also use uniform blocks" :
++            diagnostics = reserve_default_block && block->Binding == kDefaultUniformBlockBinding ?
++               "Uniform block binding " + std::to_string(kDefaultUniformBlockBinding) +
++               " is reserved for non-block uniforms in shaders that also use uniform blocks" :
+                "Overlapping explicit uniform block bindings";
+             return false;
+          }
+@@ -309,7 +311,7 @@ static bool AssignUniformBlockBindings(nir_shader *nir,
+    });
+ 
+    std::vector<unsigned> free_banks;
+-   for (unsigned bank = kDefaultUniformBlockBinding + 1;
++   for (unsigned bank = 1;
+         bank < kMaxUniformBlocks && free_banks.size() < unbound.size(); ++bank) {
+       if (!used[bank])
+          free_banks.push_back(bank);
+@@ -1477,8 +1479,8 @@ bool CafeCompiler::PrepareNir(CompileState &state, std::string &diagnostics)
+       if (std::find(state.ubo_bindings.begin(),
+                     state.ubo_bindings.end(),
+                     kDefaultUniformBlockBinding) != state.ubo_bindings.end()) {
+-         diagnostics = "Uniform block binding 0 is reserved for non-block uniforms in "
+-                       "shaders that also use uniform blocks";
++         diagnostics = "Uniform block binding " + std::to_string(kDefaultUniformBlockBinding) +
++                       " is reserved for non-block uniforms in shaders that also use uniform blocks";
+          return false;
+       }
+    }
+@@ -1504,8 +1506,7 @@ bool CafeCompiler::PrepareNir(CompileState &state, std::string &diagnostics)
+    if (state.lower_loose_uniforms) {
+       /* The pass shifts every other UBO index up by one. */
+       NIR_PASS(_, state.nir, nir_lower_uniforms_to_ubo, false, false);
+-      state.ubo_bindings.insert(state.ubo_bindings.begin(),
+-                                kDefaultUniformBlockBinding);
++      state.ubo_bindings.insert(state.ubo_bindings.begin(), kDefaultUniformBlockBinding);
+    }
+    NIR_PASS(_, state.nir, nir_opt_copy_prop);
+    NIR_PASS(_, state.nir, nir_opt_constant_folding);
+diff --git a/cafecompiler/native_compute.cpp b/cafecompiler/native_compute.cpp
+index 4e83815..c05e4fb 100644
+--- a/cafecompiler/native_compute.cpp
++++ b/cafecompiler/native_compute.cpp
+@@ -277,6 +277,18 @@ nir_def *PackUnorm(nir_builder *b, nir_def *rgba)
+       out = nir_ior(b, out, nir_ishl_imm(b, nir_channel(b, bytes, i), i * 8));
+    return out;
+ }
++/* Four integers to the bytes of a dword, the first in the low byte. */
++nir_def *PackBytes(nir_builder *b, nir_def *values)
++{
++   auto out = nir_iand_imm(b, nir_channel(b, values, 0), 255);
++   for (unsigned i = 1; i < 4; ++i)
++      out = nir_ior(b, out, nir_ishl_imm(b, nir_iand_imm(b, nir_channel(b, values, i), 255), i * 8));
++   return out;
++}
++nir_def *PackShorts(nir_builder *b, nir_def *low, nir_def *high)
++{
++   return nir_ior(b, nir_iand_imm(b, low, 0xffff), nir_ishl_imm(b, high, 16));
++}
+ nir_def *UnpackUnorm(nir_builder *b, nir_def *packed)
+ {
+    nir_def *out[4];
+@@ -455,6 +467,11 @@ bool Lower(nir_builder *b, nir_instr *instr, void *data)
+       case PIPE_FORMAT_R32_UINT: format = GLSL_COMPUTE_FORMAT_R32UI; bytes = 4; break;
+       case PIPE_FORMAT_R16G16_FLOAT: format = GLSL_COMPUTE_FORMAT_RG16F; bytes = 4; break;
+       case PIPE_FORMAT_R32G32_FLOAT: format = GLSL_COMPUTE_FORMAT_RG32F; bytes = 8; break;
++      case PIPE_FORMAT_R8G8B8A8_SNORM: format = GLSL_COMPUTE_FORMAT_RGBA8_SNORM; bytes = 4; break;
++      case PIPE_FORMAT_R8G8B8A8_UINT: format = GLSL_COMPUTE_FORMAT_RGBA8UI; bytes = 4; break;
++      case PIPE_FORMAT_R8G8B8A8_SINT: format = GLSL_COMPUTE_FORMAT_RGBA8I; bytes = 4; break;
++      case PIPE_FORMAT_R16G16B16A16_UINT: format = GLSL_COMPUTE_FORMAT_RGBA16UI; bytes = 8; break;
++      case PIPE_FORMAT_R16G16B16A16_SINT: format = GLSL_COMPUTE_FORMAT_RGBA16I; bytes = 8; break;
+       default: *s.error = "Native compute image format has no export representation"; return false;
+       }
+       unsigned slot = var->data.binding;
+@@ -463,6 +480,10 @@ bool Lower(nir_builder *b, nir_instr *instr, void *data)
+       if (!Resource(s, slot, GLSL_COMPUTE_IMAGE, format, bytes, load, store)) return false;
+       auto dims = Layout(b, slot, 1);
+       if (load && s.graphics) {
++         if (format >= GLSL_COMPUTE_FORMAT_RGBA8_SNORM && format <= GLSL_COMPUTE_FORMAT_RGBA16I) {
++            *s.error = "Graphics imageLoad of this image format is unsupported";
++            return false;
++         }
+          auto layout = Layout(b, slot, 0);
+          auto coord = intr->src[1].ssa;
+          auto x = nir_channel(b, coord, 0), y = nir_channel(b, coord, 1);
+@@ -545,6 +566,14 @@ bool Lower(nir_builder *b, nir_instr *instr, void *data)
+          payload = nir_channels(b, payload, 3);
+       } else if (format == GLSL_COMPUTE_FORMAT_RGBA8) {
+          payload = PackUnorm(b, payload);
++      } else if (format == GLSL_COMPUTE_FORMAT_RGBA8_SNORM) {
++         auto v = nir_fmin(b, nir_fmax(b, payload, nir_imm_float(b, -1.0f)), nir_imm_float(b, 1.0f));
++         payload = PackBytes(b, nir_f2i32(b, nir_fround_even(b, nir_fmul_imm(b, v, 127.0f))));
++      } else if (format == GLSL_COMPUTE_FORMAT_RGBA8UI || format == GLSL_COMPUTE_FORMAT_RGBA8I) {
++         payload = PackBytes(b, payload);   /* out of range values are truncated */
++      } else if (format == GLSL_COMPUTE_FORMAT_RGBA16UI || format == GLSL_COMPUTE_FORMAT_RGBA16I) {
++         payload = nir_vec2(b, PackShorts(b, nir_channel(b, payload, 0), nir_channel(b, payload, 1)),
++                              PackShorts(b, nir_channel(b, payload, 2), nir_channel(b, payload, 3)));
+       } else if (format == GLSL_COMPUTE_FORMAT_R32F || format == GLSL_COMPUTE_FORMAT_R32UI) {
+          payload = nir_channel(b, payload, 0);
+       } else if (format == GLSL_COMPUTE_FORMAT_R16F) {

@@ -1,0 +1,12 @@
+#version 450
+// Each lane publishes a value and reads the one of the opposite lane.
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) writeonly buffer Out { uint o[]; };
+shared uvec4 s[64];
+void main()
+{
+    uint i = gl_LocalInvocationIndex;
+    s[i] = uvec4(gl_GlobalInvocationID.x * 3u + 7u, 0u, 0u, 0u);
+    barrier();
+    o[gl_GlobalInvocationID.x] = s[63u - i].x;
+}

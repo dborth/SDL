@@ -26,7 +26,7 @@ done
 
 # storage shaders: name:vertex:fragment
 [ -n "${GLSLCOMPILER_STORAGE:-}" ] || { echo "GLSLCOMPILER_STORAGE not set: the storage shaders were not regenerated"; exit 0; }
-for entry in pull:pull:red bars:full:bars fetch:full:fetch mixed:full:mixed; do
+for entry in pull:pull:red bars:full:bars fetch:full:fetch mixed:full:mixed table:tablefull:table tableubog:tableubo:tableubo; do
   IFS=: read -r n v f <<<"$entry"
   glslangValidator -V shaders/$v.vert -o "$O/$n.v.spv" >/dev/null
   glslangValidator -V shaders/$f.frag -o "$O/$n.f.spv" >/dev/null

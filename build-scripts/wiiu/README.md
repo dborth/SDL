@@ -29,3 +29,21 @@ build-scripts/wiiu/build-cafeglsl-wiiu.sh
 export GLSLCOMPILER=$PWD/workspace/cafeglsl-wiiu/repo/build-host/cafecompiler/glslcompiler
 build-scripts/wiiu/wiiu-shaderc --storage -vs my.vert -fs my.frag -o my.gsh
 ```
+
+## Compute shaders
+
+`wiiu-shaderc` only builds vertex and pixel shaders. Compute shaders are built with `computec`, from GLSL 450, also with the
+`wiiu` branch of CafeGLSL:
+
+```sh
+build-scripts/wiiu/build-cafeglsl-wiiu.sh
+build-scripts/wiiu/build-computec.sh        # needs g++ and zlib
+workspace/cafeglsl-wiiu/computec my.comp my.gsh
+```
+
+One `.gsh` holds one compute shader: give its bytes to `SDL_CreateGPUComputePipeline()`. Uniform block 15 is reserved, and a
+kernel cannot read a buffer or image that it writes. The limits of the driver are in `docs/README-wiiu.md`.
+
+`build-cafeglsl-wiiu.sh` builds a pinned commit of the branch with `cafeglsl-wiiu.patch` applied: it moves the compiler's
+hidden uniform block (where constant arrays live) from binding 0 to 14, and lets `imageStore` write the RGBA8 SNORM/UINT/INT and
+RGBA16 UINT/INT formats. The compiler's own tests expect the hidden block in binding 0.

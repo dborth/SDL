@@ -50,6 +50,7 @@
 #include <gx2/swap.h>
 #include <gx2/utils.h>
 #include <gx2/enum.h>
+#include <gx2r/buffer.h>
 #include <gfd.h>
 #include <malloc.h>
 
@@ -57,6 +58,9 @@
 #define GX2D_MAX_SAMPLERS    MAX_TEXTURE_SAMPLERS_PER_STAGE
 #define GX2D_UBO_REGIONS     3
 #define GX2D_NULL_BUFFER_SIZE 256   /* bytes of zeros bound in place of a missing storage buffer */
+#define GX2D_FETCH_32          13   /* fetch data formats of the buffer descriptors */
+#define GX2D_FETCH_32_32_32_32 34
+#define GX2D_FETCH_SLACK       16   /* bytes past a buffer that a wide fetch of its last words may touch */
 #define GX2D_MAX_STORAGE     8   /* storage buffers or textures per stage; they share the 16-entry resource bank with the samplers */
 #define GX2D_MAX_CMDBUFS     8
 #define GX2D_MAX_WINDOWS     2
@@ -119,6 +123,8 @@ typedef struct GX2DBuffer
     Uint32 size;
     SDL_GPUBufferUsageFlags usage;
     Uint32 bound_epoch;       /* submit (epoch) that used it last: the CPU does not write it until that submit retires */
+    Uint32 compute_read_epoch; /* submit that has a dispatch reading it: the CPU does not write it before that ran */
+    bool gpu_written;         /* compute wrote it and the GPU may not have finished: the CPU waits before touching it */
 } GX2DBuffer;
 
 typedef struct GX2DTransferBuffer
@@ -150,6 +156,13 @@ typedef struct GX2DSampler
     GX2Sampler s;
 } GX2DSampler;
 
+/* The hidden uniform block of a shader with constant arrays. */
+typedef struct GX2DConstants
+{
+    void *data;                /* NULL: the shader has none */
+    Uint32 slot, size;
+} GX2DConstants;
+
 typedef struct GX2DShader
 {
     SDL_GPUShaderStage stage;
@@ -158,6 +171,7 @@ typedef struct GX2DShader
     void *program;
     Uint32 num_samplers, num_uniform_buffers;
     Uint32 num_storage_textures, num_storage_buffers;
+    GX2DConstants constants;
     Uint32 refs;               /* 1 for the owner (SDL_GPUShader) + 1 per pipeline that uses it */
 } GX2DShader;
 
@@ -225,7 +239,14 @@ struct GX2DCommandBuffer
     GX2DBuffer *vsbuf[GX2D_MAX_STORAGE], *fsbuf[GX2D_MAX_STORAGE];     /* read-only storage buffers, by SDL slot */
     GX2DTexture *vstex[GX2D_MAX_STORAGE], *fstex[GX2D_MAX_STORAGE];    /* read-only storage textures, by SDL slot */
     bool vstorage_dirty, fstorage_dirty;
-    GX2DUniformSlot vubo[GX2D_MAX_STAGE_UBO], fubo[GX2D_MAX_STAGE_UBO];
+    GX2DUniformSlot vubo[GX2D_MAX_STAGE_UBO], fubo[GX2D_MAX_STAGE_UBO], cubo[GX2D_MAX_STAGE_UBO];
+    /* compute pass */
+    struct GX2DComputePipeline *cpipeline;
+    SDL_GPUTextureSamplerBinding csamp[GX2D_MAX_SAMPLERS];
+    GX2DTexture *cstex[GX2D_MAX_STORAGE];
+    GX2DBuffer *csbuf[GX2D_MAX_STORAGE], *crw[GX2D_MAX_STORAGE];   /* read-only and read-write storage buffers, by SDL slot */
+    bool crw_discard[GX2D_MAX_STORAGE];                             /* bound with cycle: the old contents are not needed */
+    struct { GX2DTexture *tex; Uint32 mip, layer; bool discard; } crwtex[GX2D_MAX_STORAGE];   /* write-only storage textures */
     Uint32 rt_w, rt_h;
     float viewport[6];         /* last GX2SetViewport of the pass (x, y, w, h, near, far), already flipped */
     Uint32 scissor[4];         /* last GX2SetScissor of the pass (x, y, w, h) */
@@ -297,6 +318,8 @@ struct GX2DRenderer
     void *null_buffer;            /* zeros: stands in for a declared storage buffer that has nothing valid bound */
     GX2Texture null_texture;      /* 1x1 zeros: the same for storage textures */
     bool warned_unbound_storage;
+    void *export_region;          /* what compute shaders write, before it is copied to the buffers (grows on demand) */
+    Uint32 export_size;
     SDL_GPUShader *blit_vs[4], *blit_fs[4];   /* internal Blit/GenerateMipmaps shaders per source type: 2D, array, 3D, cube (created lazily) */
     SDL_GPUGraphicsPipeline *blit_pipe[4];
 };

@@ -149,9 +149,9 @@ released and regained from the event pump on that thread.
   `SDL_GPU_GX2_FLIP_VIEWPORT` below.
 * Read-only storage buffers and storage textures work in vertex and fragment
   shaders; see "Read-only storage" below.
+* Compute passes work, with limits; see "Compute" below.
 * Not supported (the call fails with an explicit `SDL_GetError()` message, it
-  never hangs): compute shaders and compute passes; compute storage buffers and
-  textures (so nothing can write to storage); indirect draws; MSAA textures and
+  never hangs): MSAA textures and
   pipelines; cubemap arrays;
   `SDL_CancelGPUCommandBuffer`; copies between textures of different formats,
   partial copies of depth textures and downloads of depth textures; present
@@ -174,6 +174,59 @@ released and regained from the event pump on that thread.
   Its shaders are precompiled in
   `src/render/gpu/SDL_render_private_shaders.h`; regenerate them with
   `src/render/gpu/build_shaders_wiiu.sh`.
+
+Compute:
+
+* **Hardware only:** Cemu does not execute compute shaders.
+* Indirect draws and dispatches work, but the CPU reads their arguments when the
+  command is recorded. Arguments written by compute make the CPU wait for the GPU
+  at that point of the frame.
+* Shaders are `.gsh` files with a compute shader, made by
+  `CompileComputeShader()` of the `wiiu` branch of
+  [lousyphreak/CafeGLSL](https://github.com/lousyphreak/CafeGLSL), which is
+  experimental, built by
+  `build-scripts/wiiu/build-cafeglsl-wiiu.sh` with a small patch of ours (without
+  it, a shader with constant arrays cannot use uniform slot 0; this applies to
+  vertex and fragment shaders built with that branch too). `glslcompiler` and `wiiu-shaderc` only build vertex and pixel
+  shaders: use `build-scripts/wiiu/build-computec.sh` (see its README).
+* Uniform buffers, sampled textures, read-only storage textures and buffers,
+  and writable storage buffers and textures work. Uniform blocks 14 and 15 are
+  reserved by the compiler.
+* All resources of a kernel share one `binding` sequence, in this order:
+  samplers, read-only storage textures, read-only storage buffers, writable
+  storage textures, writable storage buffers. This is not the per-set numbering
+  of SDL_gpu's SPIR-V convention. Uniform blocks are numbered apart.
+* Writable storage textures work on mip levels, array layers and cube faces. A
+  3D texture is bound as a whole volume (`image3D`).
+* **A kernel cannot read what it writes:** a writable binding is write-only
+  inside the dispatch. To update data, read it from another binding, or use a
+  second dispatch. Parts of a buffer that a dispatch does not write keep their
+  contents, unless it was cycled.
+* No atomics. Shared memory and barriers work only as far as the compiler allows:
+  work groups of up to 64 invocations, each writing its own entry of the shared
+  array (see the README of the CafeGLSL `wiiu` branch). `gpu_suite` tests one
+  such case, with a group of 64.
+* Writable texture formats: all the ones SDL_gpu guarantees for storage, plus
+  `R16G16_FLOAT`, `R32_UINT` and `R32G32B32A32_UINT`. The 8 and 16-bit integer
+  and signed formats need our patch of the compiler.
+* **Packed data is big-endian.** A `uint` written by a shader reaches memory with
+  its most significant byte first, so 8 and 16-bit values packed into it come in
+  the reverse order of a PC: `0xffff0000` read as `UBYTE4_NORM` is yellow, and
+  two 16-bit indices in one word are swapped. 32-bit values are not affected.
+  SDL_gpu has no way to say what a word holds, so the driver cannot correct it:
+  do it in the shader.
+
+  ```glsl
+  uint bswap(uint x) { return (x >> 24) | ((x >> 8) & 0xff00u) | ((x << 8) & 0xff0000u) | (x << 24); } // 4 bytes
+  uint swap16(uint x) { return (x >> 16) | (x << 16); }   // 2 values of 16 bits: indices, half floats
+  ```
+* Work groups run on waves of 64 invocations: a group smaller than that leaves
+  the rest of its wave idle.
+* Cost: each writable resource is copied by the GPU into the shader export
+  buffer and back on every dispatch (`cycle` skips the first copy for the first
+  dispatch of the pass), so large ones are expensive. The CPU does not wait for
+  compute, except when it copies to or uploads over a buffer compute is using
+  (a full upload with `cycle` over a buffer being written does not).
 
 Read-only storage:
 
@@ -226,14 +279,15 @@ The tool versions used are written at the top of each generated header.
 `sdl3-wiiu-gpu.rpx` with the other Wii U tools (`SDL_WIIU_TOOLS`), runs about 100
 scenes with self-checks (clear, indexed and instanced draws, uniforms, textures
 and formats, depth and stencil, blending, copies, fences, mipmaps, array, 3D and
-cube textures, orientation, read-only storage, and the errors for the
+cube textures, orientation, read-only storage, compute, and the errors for the
 unsupported features), and shows the
 results on the TV and the GamePad. Any button moves to the next page. Some checks
 are visual and are listed as skipped. Configure with
 `-DSDL_WIIU_GPU_TEST_CEMU=ON` to run it on Cemu, which needs the uniforms to be
 invalidated on every push. On Cemu the tests that read a storage buffer are
-reported as skipped (hardware only). The shaders are pregenerated; see
-`test/wiiu/gpu_suite/build_shaders.sh` to regenerate them.
+reported as skipped (hardware only), and the compute tests fail or are skipped
+there. The shaders are pregenerated; see `test/wiiu/gpu_suite/build_shaders.sh`
+and `build_compute_shaders.sh` to regenerate them.
 
 ## Input: touch and text
 

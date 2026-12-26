@@ -1759,10 +1759,11 @@ static void sc_errors(void)
     SDL_GPUTexture *t = SDL_CreateGPUTexture(S.dev, &ti);
     expect_error("MSAA X4", t == NULL);
 
-    SDL_GPUBufferCreateInfo bi = {SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ, 64, 0};
-    SDL_ClearError();
-    SDL_GPUBuffer *b = SDL_CreateGPUBuffer(S.dev, &bi);
-    expect_error("STORAGE BUFFER", b == NULL);
+    /* asked, not created: in debug mode SDL_gpu asserts on an unsupported usage */
+    begin_test("ERR COMPUTE STORAGE TEXTURE");
+    CK(!SDL_GPUTextureSupportsFormat(S.dev, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTURETYPE_2D,
+                                     SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_SIMULTANEOUS_READ_WRITE),
+       "it should not be reported as supported");
 
     SDL_GPUShaderCreateInfo si;
     SDL_zero(si);
@@ -1802,6 +1803,8 @@ void scenes_init(void)
 
 #include "scenes_ext.c"
 #include "scenes_storage.c"
+#include "scenes_compute.c"
+#include "scenes_subres.c"
 
 void scenes_run_all(void)
 {
@@ -1834,4 +1837,6 @@ void scenes_run_all(void)
     scenes_run_ext();
     sc_storage();
     sc_errors();
+    sc_compute();
+    sc_subres();
 }

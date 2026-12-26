@@ -1,0 +1,11 @@
+#version 450
+// A deliberately long kernel: x -> x * a + c, p.y times, from n + p.x.
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) writeonly buffer Out { uint o[]; };
+layout(std140, binding = 0) uniform U { uvec4 p; };
+void main() {
+    uint n = gl_GlobalInvocationID.x;
+    uint x = n + p.x;
+    for (uint i = 0u; i < p.y; i++) x = x * 1664525u + 1013904223u;
+    o[n] = x;
+}

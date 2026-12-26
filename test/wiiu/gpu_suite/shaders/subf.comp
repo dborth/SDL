@@ -1,0 +1,11 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform U { uvec4 u; };   // seed, write the left half only
+layout(binding = 0, rgba32f) writeonly uniform image2D o;
+void main()
+{
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(o);
+    if (t.x >= size.x || t.y >= size.y || (u.y != 0u && t.x >= size.x / 2)) return;
+    imageStore(o, t, vec4(float(t.x),float(t.y),float(u.x),1.0));
+}

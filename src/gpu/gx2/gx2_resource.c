@@ -107,24 +107,44 @@ bool GX2D_FormatInfo(SDL_GPUTextureFormat f, GX2SurfaceFormat *out, bool *is_dep
     return true;
 }
 
+static bool GX2D_ComputeWritable(SDL_GPUTextureFormat f)
+{
+    switch (f) {
+    case SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM:
+    case SDL_GPU_TEXTUREFORMAT_R16G16_FLOAT:
+    case SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT:
+    case SDL_GPU_TEXTUREFORMAT_R32_FLOAT:
+    case SDL_GPU_TEXTUREFORMAT_R32G32_FLOAT:
+    case SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT:
+    case SDL_GPU_TEXTUREFORMAT_R32_UINT:
+    case SDL_GPU_TEXTUREFORMAT_R32G32B32A32_UINT:
+    case SDL_GPU_TEXTUREFORMAT_R8G8B8A8_SNORM:
+    case SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UINT:
+    case SDL_GPU_TEXTUREFORMAT_R8G8B8A8_INT:
+    case SDL_GPU_TEXTUREFORMAT_R16G16B16A16_UINT:
+    case SDL_GPU_TEXTUREFORMAT_R16G16B16A16_INT:
+        return true;
+    default:
+        return false;
+    }
+}
+
 /* ---------- buffers ---------- */
 
 static SDL_GPUBuffer *GX2D_CreateBuffer(SDL_GPURenderer *driverData, SDL_GPUBufferUsageFlags usage, Uint32 size, const char *name)
 {
     (void)driverData;
     (void)name;
-    /* Graphics read-only storage buffers are read by the shader with a native fetch (see BindStorageBuffers). */
-    if (usage & (SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ | SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE)) {
-        GX2D_UNSUPPORTED_LOG("compute storage buffers");
-        return NULL;
-    }
+    /* Storage buffers are read by the shaders with a native fetch (see BindStorageBuffers); compute writes them through the
+     * export region (gx2_compute.c). */
     GX2DBuffer *b = (GX2DBuffer *)SDL_calloc(1, sizeof(*b));
     if (!b) {
         return NULL;
     }
     b->size = size;
     b->usage = usage;
-    b->data = GX2D_Alloc(size, GX2_UNIFORM_BLOCK_ALIGNMENT);
+    /* whole cache lines: compute output is invalidated in the CPU cache, which must not touch a neighbour's data */
+    b->data = GX2D_Alloc((size + GX2D_FETCH_SLACK + 31u) & ~31u, GX2_UNIFORM_BLOCK_ALIGNMENT);
     if (!b->data) {
         SDL_free(b);
         SDL_SetError("SDL_gpu/GX2: out of memory for a buffer of %u bytes", (unsigned)size);
@@ -283,9 +303,9 @@ static SDL_GPUTexture *GX2D_CreateTexture(SDL_GPURenderer *driverData, const SDL
         return NULL;
     }
     /* Graphics read-only storage textures are ordinary textures read with texelFetch. */
-    if (ci->usage & (SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ | SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE |
-                     SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_SIMULTANEOUS_READ_WRITE)) {
-        GX2D_UNSUPPORTED("compute storage textures");
+    if ((ci->usage & SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_SIMULTANEOUS_READ_WRITE) ||
+        ((ci->usage & SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE) && !GX2D_ComputeWritable(ci->format))) {
+        GX2D_UNSUPPORTED("this usage of compute storage textures");
         return NULL;
     }
     GX2DTexture *t = (GX2DTexture *)SDL_calloc(1, sizeof(*t));
@@ -531,6 +551,41 @@ static void GX2D_ReleaseSampler(SDL_GPURenderer *driverData, SDL_GPUSampler *sam
  * (Storage buffer bindings are not listed in the .gsh, so they cannot be checked.) */
 static void FreeShader(GX2DRenderer *r, void *p);
 
+/* CafeGLSL turns constant arrays into uniforms of a block of its own and leaves their values in the initialValues table of
+ * the shader: the loader has to put them in that block. */
+static bool BuildConstantBlock(GX2DConstants *c, const GX2UniformBlock *blocks, uint32_t num_blocks,
+                               const GX2UniformInitialValue *values, uint32_t num_values)
+{
+    const GX2UniformBlock *block = NULL;
+    for (uint32_t i = 0; i < num_blocks; i++) {
+        if (SDL_strcmp(blocks[i].name, "__cafe_loose_uniforms") == 0) {
+            block = &blocks[i];
+        }
+    }
+    if (!block || !num_values) {
+        return true;
+    }
+    const Uint32 size = (block->size + 255u) & ~255u;
+    Uint32 *words = (Uint32 *)GX2D_Alloc(size, GX2_UNIFORM_BLOCK_ALIGNMENT);
+    if (!words) {
+        return false;
+    }
+    SDL_memset(words, 0, size);
+    for (uint32_t i = 0; i < num_values; i++) {
+        for (Uint32 k = 0; k < 4 && values[i].offset + k < block->size / 4u; k++) {
+            Uint32 bits;
+            SDL_memcpy(&bits, &values[i].value[k], 4);   /* raw bits: integers are stored here too */
+            words[values[i].offset + k] = __builtin_bswap32(bits);
+        }
+    }
+    DCFlushRange(words, size);
+    GX2D_Invalidate((GX2InvalidateMode)(GX2_INVALIDATE_MODE_CPU | GX2_INVALIDATE_MODE_UNIFORM_BLOCK), words, size);
+    c->data = words;
+    c->slot = block->offset;
+    c->size = size;
+    return true;
+}
+
 static bool CheckSamplerLocations(const GX2SamplerVar *vars, uint32_t count, const SDL_GPUShaderCreateInfo *ci)
 {
     for (uint32_t i = 0; i < count; i++) {
@@ -643,6 +698,15 @@ static SDL_GPUShader *GX2D_CreateShader(SDL_GPURenderer *driverData, const SDL_G
             return NULL;
         }
     }
+    const bool vertex = ci->stage == SDL_GPU_SHADERSTAGE_VERTEX;
+    if (!BuildConstantBlock(&sh->constants, vertex ? sh->vs->uniformBlocks : sh->ps->uniformBlocks,
+                            vertex ? sh->vs->uniformBlockCount : sh->ps->uniformBlockCount,
+                            vertex ? sh->vs->initialValues : sh->ps->initialValues,
+                            vertex ? sh->vs->initialValueCount : sh->ps->initialValueCount)) {
+        FreeShader(NULL, sh);
+        SDL_SetError("SDL_gpu/GX2: out of memory for the constants of the shader");
+        return NULL;
+    }
     sh->refs = 1;
     return (SDL_GPUShader *)sh;
 }
@@ -654,6 +718,7 @@ static void FreeShader(GX2DRenderer *r, void *p)
     GX2D_Free(s->vs);
     GX2D_Free(s->ps);
     GX2D_Free(s->program);
+    GX2D_Free(s->constants.data);
     SDL_free(s);
 }
 
@@ -910,6 +975,51 @@ static void InvalidateBufferRange(const GX2DBuffer *b, void *ptr, Uint32 size)
     GX2D_Invalidate(mode, ptr, size);
 }
 
+/* Before the CPU touches a buffer that compute wrote. */
+static void WaitComputeWrite(GX2DBuffer *b)
+{
+    if (b->gpu_written) {
+        GX2D_DrawDone();
+        DCInvalidateRange(b->data, b->size);
+        b->gpu_written = false;
+    }
+}
+
+/* Before the CPU writes a buffer: waits for a dispatch that still has to write it, or read it from this command buffer (which
+ * the bound_epoch checks do not cover, as that submit has not happened yet). */
+static void WaitComputeUse(const GX2DRenderer *r, GX2DBuffer *b)
+{
+    if (b->gpu_written) {
+        WaitComputeWrite(b);
+    } else if (b->compute_read_epoch == r->submit_epoch + 1) {
+        GX2D_DrawDone();
+    }
+    b->compute_read_epoch = 0;
+}
+
+/* "cycle": new memory for the buffer instead of waiting for the GPU. The old contents are only needed, and compute only
+ * waited for, when the upload leaves part of the buffer as it was. */
+static bool RenameBuffer(GX2DRenderer *r, GX2DBuffer *b, bool keep)
+{
+    const Uint32 size = (b->size + GX2D_FETCH_SLACK + 31u) & ~31u;
+    void *n = GX2D_Alloc(size, GX2_UNIFORM_BLOCK_ALIGNMENT);
+    if (!n) {
+        return false;
+    }
+    if (keep) {
+        WaitComputeWrite(b);
+        SDL_memcpy(n, b->data, b->size);
+        DCFlushRange(n, b->size);
+        InvalidateBufferRange(b, n, b->size);
+    }
+    GX2D_Defer(r, FreeBufferData, b->data);
+    b->data = n;
+    b->bound_epoch = 0;
+    b->compute_read_epoch = 0;
+    b->gpu_written = false;
+    return true;
+}
+
 static void GX2D_UploadToBuffer(SDL_GPUCommandBuffer *commandBuffer, const SDL_GPUTransferBufferLocation *src,
                                 const SDL_GPUBufferRegion *dst, bool cycle)
 {
@@ -921,19 +1031,11 @@ static void GX2D_UploadToBuffer(SDL_GPUCommandBuffer *commandBuffer, const SDL_G
         SDL_LogError(SDL_LOG_CATEGORY_GPU, "SDL_gpu/GX2: upload to buffer with a NULL buffer or transfer buffer (did its creation fail?)");
         return;
     }
-    if (b->bound_epoch && b->bound_epoch <= r->submit_epoch) {
-        if (cycle) {
-            /* "cycle": the buffer is renamed instead of waiting for the GPU */
-            void *n = GX2D_Alloc(b->size, GX2_UNIFORM_BLOCK_ALIGNMENT);
-            if (n) {
-                SDL_memcpy(n, b->data, b->size);
-                GX2D_Defer(r, FreeBufferData, b->data);
-                b->data = n;
-                b->bound_epoch = 0;
-            } else {
-                GX2D_WaitEpoch(r, b->bound_epoch);
-            }
-        } else {
+    const bool compute_busy = b->gpu_written || b->compute_read_epoch == r->submit_epoch + 1;
+    const bool submitted = b->bound_epoch && b->bound_epoch <= r->submit_epoch;
+    if (!cycle || !(compute_busy || submitted) || !RenameBuffer(r, b, dst->offset != 0 || dst->size != b->size)) {
+        WaitComputeUse(r, b);
+        if (submitted) {
             GX2D_WaitEpoch(r, b->bound_epoch);
         }
     }
@@ -1015,6 +1117,8 @@ static void GX2D_CopyBufferToBuffer(SDL_GPUCommandBuffer *commandBuffer, const S
         SDL_LogError(SDL_LOG_CATEGORY_GPU, "SDL_gpu/GX2: copy with a NULL buffer (did its creation fail?)");
         return;
     }
+    WaitComputeWrite(s);
+    WaitComputeUse(cb->r, t);
     GX2D_WaitEpoch(cb->r, t->bound_epoch);
     SDL_memmove((Uint8 *)t->data + dst->offset, (Uint8 *)s->data + src->offset, size);
     DCFlushRange((Uint8 *)t->data + dst->offset, size);

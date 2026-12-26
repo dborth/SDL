@@ -23,5 +23,6 @@
 #include "gx2drv.h"
 #include "gx2_resource.c"
 #include "gx2_render.c"
+#include "gx2_compute.c"
 #include "gx2_blit.c"
 #include "gx2_device.c"

@@ -1,0 +1,10 @@
+#version 450
+// binding 0: read-only input, binding 1: output (SDL_gpu's order)
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, binding = 0) readonly buffer In { uint i[]; };
+layout(std430, binding = 1) writeonly buffer Out { uint o[]; };
+layout(std140, binding = 0) uniform U { uvec4 mul_add; };
+void main() {
+    uint n = gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 8u + gl_GlobalInvocationID.x;
+    o[n] = i[n] * mul_add.x + mul_add.y;
+}

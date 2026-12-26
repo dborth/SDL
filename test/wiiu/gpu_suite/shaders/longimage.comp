@@ -1,0 +1,12 @@
+#version 450
+// Writes the left half only, after a long loop.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0, rgba8) writeonly uniform image2D o;
+layout(std140, binding = 0) uniform U { uvec4 p; };
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(o);
+    uint x = uint(t.x + t.y * size.x);
+    for (uint i = 0u; i < p.x; i++) x = x * 1664525u + 1013904223u;
+    if (t.x < size.x / 2 && t.y < size.y) imageStore(o, t, vec4(1.0, 0.0, 1.0, x == 0xffffffffu ? 0.5 : 1.0));
+}

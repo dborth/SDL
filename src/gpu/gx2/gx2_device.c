@@ -226,6 +226,7 @@ static void GX2D_DestroyDevice(SDL_GPUDevice *device)
         SDL_free(r->windows[i].swap);
     }
     GX2D_Free(r->ubo_ring);
+    GX2D_Free(r->export_region);
     FreeNullResources(r);
     /* leave our context state before freeing it: the GPU shadows into whichever is current */
     if (GX2D_GpuUsable() && r->vdata->outputs[WIIU_OUTPUT_TV].context) {   /* not while exiting: GX2 never returns */
@@ -665,8 +666,8 @@ static bool GX2D_SupportsTextureFormat(SDL_GPURenderer *driverData, SDL_GPUTextu
     if ((usage & SDL_GPU_TEXTUREUSAGE_COLOR_TARGET) && (comp || depth || cm != GX2_COMP_MAP(GX2_SQ_SEL_R, GX2_SQ_SEL_G, GX2_SQ_SEL_B, GX2_SQ_SEL_A))) {
         return false;   /* no write swizzle: only formats in RGBA order */
     }
-    if (usage & (SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ | SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE |
-                 SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_SIMULTANEOUS_READ_WRITE)) {
+    if ((usage & SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_SIMULTANEOUS_READ_WRITE) ||
+        ((usage & SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE) && !GX2D_ComputeWritable(format))) {
         return false;
     }
     (void)type;
@@ -680,86 +681,56 @@ static bool GX2D_SupportsSampleCount(SDL_GPURenderer *driverData, SDL_GPUTexture
     return c == SDL_GPU_SAMPLECOUNT_1;   /* MSAA: not implemented yet */
 }
 
-/* ---------- compute and storage: not supported ---------- */
+/* ---------- indirect draws and dispatches ---------- */
 
-static SDL_GPUComputePipeline *GX2D_CreateComputePipeline(SDL_GPURenderer *d, const SDL_GPUComputePipelineCreateInfo *c)
+/* GX2 takes the counts from the CPU, so the arguments are read when the command is recorded. If compute wrote them this waits
+ * for the GPU first (once per buffer and dispatch that writes it). */
+static const Uint8 *ReadIndirectArgs(SDL_GPUBuffer *buffer, Uint32 offset, Uint64 size)
 {
-    (void)d;
-    (void)c;
-    GX2D_UNSUPPORTED_LOG("compute shaders (the Wii U has no compute in GX2)");
-    return NULL;
+    GX2DBuffer *b = (GX2DBuffer *)buffer;
+    if (!b || !GX2D_GpuUsable()) {
+        return NULL;
+    }
+    if (offset > b->size || size > b->size - offset) {
+        SDL_LogError(SDL_LOG_CATEGORY_GPU, "SDL_gpu/GX2: indirect arguments out of the bounds of the buffer");
+        return NULL;
+    }
+    WaitComputeWrite(b);
+    return (const Uint8 *)b->data + offset;
 }
 
-static void GX2D_ReleaseComputePipeline(SDL_GPURenderer *d, SDL_GPUComputePipeline *p)
+static void GX2D_DrawPrimitivesIndirect(SDL_GPUCommandBuffer *cb, SDL_GPUBuffer *b, Uint32 offset, Uint32 draw_count)
 {
-    (void)d;
-    (void)p;
+    SDL_GPUIndirectDrawCommand c;
+    const Uint8 *args = ReadIndirectArgs(b, offset, (Uint64)draw_count * sizeof(c));
+    for (Uint32 i = 0; args && i < draw_count; i++) {
+        SDL_memcpy(&c, args + i * sizeof(c), sizeof(c));
+        if (c.num_vertices && c.num_instances) {
+            GX2D_DrawPrimitives(cb, c.num_vertices, c.num_instances, c.first_vertex, c.first_instance);
+        }
+    }
 }
 
-static void GX2D_BeginComputePass(SDL_GPUCommandBuffer *cb, const SDL_GPUStorageTextureReadWriteBinding *a, Uint32 na,
-                                  const SDL_GPUStorageBufferReadWriteBinding *b, Uint32 nb)
+static void GX2D_DrawIndexedPrimitivesIndirect(SDL_GPUCommandBuffer *cb, SDL_GPUBuffer *b, Uint32 offset, Uint32 draw_count)
 {
-    (void)cb; (void)a; (void)na; (void)b; (void)nb;
-    GX2D_UNSUPPORTED_LOG("compute pass");
+    SDL_GPUIndexedIndirectDrawCommand c;
+    const Uint8 *args = ReadIndirectArgs(b, offset, (Uint64)draw_count * sizeof(c));
+    for (Uint32 i = 0; args && i < draw_count; i++) {
+        SDL_memcpy(&c, args + i * sizeof(c), sizeof(c));
+        if (c.num_indices && c.num_instances) {
+            GX2D_DrawIndexedPrimitives(cb, c.num_indices, c.num_instances, c.first_index, c.vertex_offset, c.first_instance);
+        }
+    }
 }
 
-static void GX2D_BindComputePipeline(SDL_GPUCommandBuffer *cb, SDL_GPUComputePipeline *p)
+static void GX2D_DispatchComputeIndirect(SDL_GPUCommandBuffer *cb, SDL_GPUBuffer *b, Uint32 offset)
 {
-    (void)cb; (void)p;
-    GX2D_UNSUPPORTED_LOG("compute");
-}
-
-static void GX2D_BindComputeSamplers(SDL_GPUCommandBuffer *cb, Uint32 s, const SDL_GPUTextureSamplerBinding *b, Uint32 n)
-{
-    (void)cb; (void)s; (void)b; (void)n;
-    GX2D_UNSUPPORTED_LOG("compute");
-}
-
-static void GX2D_BindComputeStorageTextures(SDL_GPUCommandBuffer *cb, Uint32 s, SDL_GPUTexture *const *t, Uint32 n)
-{
-    (void)cb; (void)s; (void)t; (void)n;
-    GX2D_UNSUPPORTED_LOG("compute");
-}
-
-static void GX2D_BindComputeStorageBuffers(SDL_GPUCommandBuffer *cb, Uint32 s, SDL_GPUBuffer *const *b, Uint32 n)
-{
-    (void)cb; (void)s; (void)b; (void)n;
-    GX2D_UNSUPPORTED_LOG("compute");
-}
-
-static void GX2D_PushComputeUniformData(SDL_GPUCommandBuffer *cb, Uint32 s, const void *d, Uint32 l)
-{
-    (void)cb; (void)s; (void)d; (void)l;
-    GX2D_UNSUPPORTED_LOG("compute");
-}
-
-static void GX2D_DispatchCompute(SDL_GPUCommandBuffer *cb, Uint32 x, Uint32 y, Uint32 z)
-{
-    (void)cb; (void)x; (void)y; (void)z;
-    GX2D_UNSUPPORTED_LOG("compute");
-}
-
-static void GX2D_DispatchComputeIndirect(SDL_GPUCommandBuffer *cb, SDL_GPUBuffer *b, Uint32 o)
-{
-    (void)cb; (void)b; (void)o;
-    GX2D_UNSUPPORTED_LOG("compute");
-}
-
-static void GX2D_EndComputePass(SDL_GPUCommandBuffer *cb)
-{
-    (void)cb;
-}
-
-static void GX2D_DrawPrimitivesIndirect(SDL_GPUCommandBuffer *cb, SDL_GPUBuffer *b, Uint32 o, Uint32 n)
-{
-    (void)cb; (void)b; (void)o; (void)n;
-    GX2D_UNSUPPORTED_LOG("indirect draw");
-}
-
-static void GX2D_DrawIndexedPrimitivesIndirect(SDL_GPUCommandBuffer *cb, SDL_GPUBuffer *b, Uint32 o, Uint32 n)
-{
-    (void)cb; (void)b; (void)o; (void)n;
-    GX2D_UNSUPPORTED_LOG("indexed indirect draw");
+    SDL_GPUIndirectDispatchCommand c;
+    const Uint8 *args = ReadIndirectArgs(b, offset, sizeof(c));
+    if (args) {
+        SDL_memcpy(&c, args, sizeof(c));
+        GX2D_DispatchCompute(cb, c.groupcount_x, c.groupcount_y, c.groupcount_z);
+    }
 }
 
 static void GX2D_InsertDebugLabel(SDL_GPUCommandBuffer *cb, const char *t)
