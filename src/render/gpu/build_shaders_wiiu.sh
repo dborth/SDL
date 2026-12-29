@@ -14,12 +14,26 @@ OUT=SDL_render_private_shaders.h
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
+# The GLSL that CafeGLSL compiles has one sampler per texture+sampler pair, and the render driver binds texture i with its
+# sampler in slot i. In texture_advanced, texture1 is read with sampler0 or sampler1 and texture2 with sampler0: that makes 4 pairs for 3 slots,
+# and a shader with a binding outside its sampler count is rejected. Build from a copy where texture i only uses sampler i
+# (slot i already holds the right sampler), so the HLSL shared with the other backends stays as it is.
+cp shaders/*.hlsl shaders/*.hlsli "$TMP/"
+sed -i -E -e 's/(texture1\.Sample[A-Za-z]*\()sampler0,/\1sampler1,/g' -e 's/(texture2\.Sample[A-Za-z]*\()sampler0,/\1sampler2,/g' \
+    -e 's/^SamplerState sampler1 : register\(s1, space2\);/&\nSamplerState sampler2 : register(s2, space2);/' \
+    "$TMP/texture_advanced.frag.hlsl"
+
 # name:vertex:fragment
 for entry in linepoint:linepoint:color tri_color:tri_color:color tri_texture_rgb:tri_texture:texture_rgb \
              tri_texture_rgba:tri_texture:texture_rgba tri_texture_adv:tri_texture:texture_advanced; do
     IFS=: read -r n v f <<<"$entry"
-    "$SHADERC" -q -vs "shaders/$v.vert.hlsl" -fs "shaders/$f.frag.hlsl" -o "$TMP/$n.gsh"
+    "$SHADERC" -q -vs "$TMP/$v.vert.hlsl" -fs "$TMP/$f.frag.hlsl" -o "$TMP/$n.gsh"
 done
+PAIRS="$(grep -aoE 'SPIRV_Cross_Combinedtexture[0-9]sampler[0-9]' "$TMP/tri_texture_adv.gsh" | sed 's/.*Combined//' | sort -u | tr '\n' ' ')"
+if [ "$PAIRS" != "texture0sampler0 texture1sampler1 texture2sampler2 " ]; then
+    echo "build_shaders_wiiu.sh: texture_advanced must use one sampler per texture, got: $PAIRS" >&2
+    exit 1
+fi
 
 # glslcompiler has no version option: say which CafeGLSL release it is with CAFEGLSL_VERSION.
 CAFE_REV="${CAFEGLSL_VERSION:-unknown (set CAFEGLSL_VERSION)}"

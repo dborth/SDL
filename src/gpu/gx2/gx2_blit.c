@@ -238,6 +238,14 @@ static void GX2D_GenerateMipmaps(SDL_GPUCommandBuffer *commandBuffer, SDL_GPUTex
         SDL_LogError(SDL_LOG_CATEGORY_GPU, "SDL_gpu/GX2: generating mipmaps needs SDL_GPU_TEXTUREUSAGE_COLOR_TARGET");
         return;
     }
+    if (GX2D_MustQueue(cb)) {
+        GX2DWork work;
+        SDL_zero(work);
+        work.type = GX2D_WORK_MIPMAPS;
+        work.tex = t;
+        GX2D_QueueWork(cb, &work);
+        return;
+    }
     SDL_GPUTextureType type = t->common.info.type;
     for (Uint32 l = 1; l < t->surface.mipLevels; l++) {
         SDL_Rect dr = {0, 0, (int)SDL_max(1u, t->surface.width >> l), (int)SDL_max(1u, t->surface.height >> l)};

@@ -121,7 +121,8 @@ struct SDL_WindowData
  * the color buffers and the heaps when the application loses the foreground
  * (HOME), and with acquired == true after they were recreated. The color buffers'
  * surface.image addresses are different after an acquire. Called from the thread
- * that runs ProcUI (normally the one that pumps events), never from an OS callback. */
+ * that runs ProcUI (normally the one that pumps events): from the event pump when
+ * SDL runs ProcUI, and from inside ProcUIProcessMessages() when the application does. */
 typedef void (*WIIU_ForegroundListener)(bool acquired, void *userdata);
 extern bool WIIU_AddForegroundListener(WIIU_ForegroundListener callback, void *userdata);
 extern void WIIU_RemoveForegroundListener(WIIU_ForegroundListener callback, void *userdata);

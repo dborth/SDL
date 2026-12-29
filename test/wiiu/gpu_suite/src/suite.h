@@ -9,7 +9,7 @@
 
 #define RT_W 128
 #define RT_H 128
-#define MAX_RESULTS 160
+#define MAX_RESULTS 256
 
 typedef struct Result
 {
@@ -89,11 +89,12 @@ typedef struct PipeCfg
     bool stencil;
     SDL_GPUStencilOpState sfront;
     Uint8 smask_c, smask_w;
-    SDL_GPUTextureFormat cfmt[2];
+    SDL_GPUTextureFormat cfmt[4];
     int ncolor;
     SDL_GPUTextureFormat dfmt;
     bool has_depth;
     SDL_GPUFillMode fill;
+    SDL_GPUSampleCount samples;
 } PipeCfg;
 
 SDL_GPUGraphicsPipeline *mk_pipe(const PipeCfg *c);

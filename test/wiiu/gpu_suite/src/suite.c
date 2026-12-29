@@ -7,7 +7,16 @@ bool g_no_readback;   /* calibrated in S01: some emulators (Cemu) do not return 
 Result *begin_test(const char *fmt, ...)
 {
     if (S.nres >= MAX_RESULTS) {
-        return &S.res[MAX_RESULTS - 1];
+        /* never hide results: the extra tests go to a spare slot and the last recorded one reports it as a failure */
+        static Result spare;
+        SDL_zero(spare);
+        spare.pass = true;
+        Result *last = &S.res[MAX_RESULTS - 1];
+        last->pass = false;
+        last->skipped = false;
+        SDL_snprintf(last->msg, sizeof(last->msg), "more tests than MAX_RESULTS: the rest were not recorded");
+        S.cur = &spare;
+        return &spare;
     }
     Result *r = &S.res[S.nres++];
     SDL_zerop(r);
@@ -321,7 +330,7 @@ SDL_GPUGraphicsPipeline *mk_pipe(const PipeCfg *c)
     pi.depth_stencil_state.back_stencil_state = c->sfront;
     pi.depth_stencil_state.compare_mask = c->smask_c;
     pi.depth_stencil_state.write_mask = c->smask_w;
-    SDL_GPUColorTargetDescription cd[2];
+    SDL_GPUColorTargetDescription cd[4];
     SDL_zero(cd);
     int n = c->ncolor ? c->ncolor : 1;
     for (int i = 0; i < n; i++) {
@@ -334,6 +343,7 @@ SDL_GPUGraphicsPipeline *mk_pipe(const PipeCfg *c)
         cd[i].blend_state.dst_alpha_blendfactor = c->dfac;
         cd[i].blend_state.alpha_blend_op = c->bop;
     }
+    pi.multisample_state.sample_count = c->samples;
     pi.target_info.color_target_descriptions = cd;
     pi.target_info.num_color_targets = (Uint32)n;
     pi.target_info.has_depth_stencil_target = c->has_depth;

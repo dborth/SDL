@@ -233,6 +233,8 @@ static uint32_t WIIU_AcquireCallback(void *context)
     if (s_videodata && !s_videodata->has_foreground) {
         if (!AcquireForeground(s_videodata)) {
             SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "Could not get the Wii U foreground back: %s", SDL_GetError());
+        } else if (!s_procui_running) {
+            NotifyForegroundListeners(true);
         }
     }
     return 0;
@@ -242,6 +244,10 @@ static uint32_t WIIU_ReleaseCallback(void *context)
 {
     (void)context;
     if (s_videodata && s_videodata->has_foreground) {
+        // When SDL runs ProcUI, WIIU_HandleProcUI() has already told the listeners
+        if (!s_procui_running) {
+            NotifyForegroundListeners(false);
+        }
         ReleaseForeground(s_videodata);
     }
     return 0;

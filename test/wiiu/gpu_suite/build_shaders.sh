@@ -12,7 +12,7 @@ SC="${SPIRVCROSS:-$(command -v spirv-cross || true)}"
 [ -n "$SC" ] || { echo "spirv-cross not found: set SPIRVCROSS" >&2; exit 1; }
 O=shaders/out; mkdir -p "$O"
 # name:vertex:fragment
-for entry in ${ONLY:-col:col:col inst:inst:col locs:locs:col tex:tex:tex tex2:tex:tex2 multi:multi:multi mrt:col:mrt arr:tex:arr vol:tex:vol cube:tex:cube cubedir:tex:cubedir}; do
+for entry in ${ONLY:-col:col:col inst:inst:col locs:locs:col tex:tex:tex tex2:tex:tex2 multi:multi:multi mrt:col:mrt mrt4:col:mrt4 outu:col:outu outi:col:outi arr:tex:arr vol:tex:vol cube:tex:cube cubedir:tex:cubedir}; do
   IFS=: read -r n v f <<<"$entry"
   glslangValidator -V shaders/$v.vert -o "$O/$n.v.spv" >/dev/null
   glslangValidator -V shaders/$f.frag -o "$O/$n.f.spv" >/dev/null

@@ -150,9 +150,14 @@ released and regained from the event pump on that thread.
 * Read-only storage buffers and storage textures work in vertex and fragment
   shaders; see "Read-only storage" below.
 * Compute passes work, with limits; see "Compute" below.
+* MSAA (2x, 4x, 8x) for color and depth targets, resolved with the
+  `RESOLVE` / `RESOLVE_AND_STORE` store ops. Not for integer formats.
+  Multisample targets take that many times the memory: a 720p RGBA8 target
+  with its depth buffer at 4x is about 28 MB, most of MEM1, and what does not
+  fit goes to MEM2.
 * Not supported (the call fails with an explicit `SDL_GetError()` message, it
-  never hangs): MSAA textures and
-  pipelines; cubemap arrays;
+  never hangs): multisample textures
+  other than a plain 2D image; cubemap arrays;
   `SDL_CancelGPUCommandBuffer`; copies between textures of different formats,
   partial copies of depth textures and downloads of depth textures; present
   modes other than VSYNC and IMMEDIATE; swapchain compositions other than SDR;
@@ -162,11 +167,39 @@ released and regained from the event pump on that thread.
   driver skips the GX2 calls that flush, wait for the GPU or invalidate
   caches: they never return once the HOME menu is closing the application.
   Resources can still be released and the device destroyed at that point.
+* Draws, blits and dispatches issued in the background are dropped, as in the
+  render driver, and so is a whole render pass that began there. Texture
+  uploads, texture copies, texture downloads and mipmap generation are queued
+  and run by the first call from GX2's core after the foreground is back
+  (never, if the application exits). A fence that covers a queued download is
+  not signaled until then: waiting on it in the background returns false, as
+  `SDL_WaitForGPUIdle()` does. If a queued download cannot be run (out of
+  memory), waiting on its fence returns false after returning too.
+* An upload that is queued replaces the earlier ones to the same region (or a
+  part of it) if nothing queued in between uses the resource, so a texture that
+  is updated every frame keeps only its last update. The queue is limited to
+  8192 entries and 256 MB of uploads: what does not fit is dropped with an
+  error, and a download that is dropped fails as above.
+* Calls from several threads are serialized by a lock. GX2 takes commands from
+  one core only, the one the device was created on (the main thread's), so
+  calls from a thread that is not fixed to that core behave as in the background
+  even with the foreground held: draws, blits and dispatches are dropped, and
+  copy work, buffers included, is queued and run by the next call from GX2's
+  core outside a render pass. The threads of `SDL_CreateThread()` are among
+  them: they may change cores at any time, even in the middle of a GX2 call. A
+  thread that has to draw must be created with `OSCreateThread()` and the
+  affinity of that core (`OSSetThreadAffinity()` had no effect on a running
+  thread on the console), and must not open a render pass while another thread
+  has one open.
 * HOME is handled by the event pump. It is best to pump events between render
   passes. If the foreground changes inside one, the driver restores the pass
   and the following draws work, but whatever was in MEM1 (see
   `SDL_GPU_GX2_RT_MEMORY`), including the swapchain texture, loses what had
   been drawn before HOME.
+* An application that runs ProcUI itself is covered too: the driver is told
+  about HOME from inside `ProcUIProcessMessages()`. Its threads on core 2 keep
+  running in the background, where what is said above applies to their calls.
+  A GPU device cannot be created meanwhile.
 * Only one GPU device can exist at a time.
 * The SDL_GPU render driver (`SDL_RENDER_GPU`) is off by default on Wii U.
   Configure SDL with `-DSDL_RENDER_GPU=ON` to build it, and select it with

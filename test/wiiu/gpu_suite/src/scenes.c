@@ -6,7 +6,10 @@
 #include "tex_gsh.h"
 #include "tex2_gsh.h"
 #include "multi_gsh.h"
+#include "mrt4_gsh.h"
 #include "mrt_gsh.h"
+#include "outi_gsh.h"
+#include "outu_gsh.h"
 
 /* On emulators without render target readback (Cemu) the texture cache confuses reused addresses: textures are not released there. */
 static void rel_tex(SDL_GPUDevice *d, SDL_GPUTexture *t)
@@ -17,7 +20,7 @@ static void rel_tex(SDL_GPUDevice *d, SDL_GPUTexture *t)
 }
 #define SDL_ReleaseGPUTexture(d, t) rel_tex(d, t)
 static SDL_GPUShader *g_col_vs, *g_col_fs, *g_inst_vs, *g_locs_vs, *g_tex_vs, *g_tex_fs, *g_tex2_fs;
-static SDL_GPUShader *g_multi_vs, *g_multi_fs, *g_mrt_fs;
+static SDL_GPUShader *g_multi_vs, *g_multi_fs, *g_mrt_fs, *g_mrt4_fs;
 static SDL_GPUSampler *g_samp_nearest, *g_samp_linear;
 
 #define CLEAR_R 0.1f
@@ -1489,6 +1492,60 @@ static void sc_mrt(void)
     SDL_ReleaseGPUGraphicsPipeline(S.dev, p);
 }
 
+/* Four targets, the minimum SDL_gpu guarantees. Each one gets a different permutation of the tint. */
+static void sc_mrt4(void)
+{
+    static const int exp[4][3] = {{51, 102, 153}, {153, 51, 102}, {102, 153, 51}, {51, 51, 153}};
+    static const char *const names[4] = {"S34B MRT4 TARGET 0", "S34B MRT4 TARGET 1", "S34B MRT4 TARGET 2", "S34B MRT4 TARGET 3"};
+    PipeCfg c;
+    SDL_zero(c);
+    c.vs = g_col_vs;
+    c.fs = g_mrt4_fs;
+    c.ncolor = 4;
+    SDL_GPUGraphicsPipeline *p = mk_pipe(&c);
+    Vtx v[6] = {{-1, -1, 0.5f, 1, 1, 1, 1}, {1, -1, 0.5f, 1, 1, 1, 1}, {1, 1, 0.5f, 1, 1, 1, 1},
+                {-1, -1, 0.5f, 1, 1, 1, 1}, {1, 1, 0.5f, 1, 1, 1, 1},  {-1, 1, 0.5f, 1, 1, 1, 1}};
+    SDL_GPUBuffer *vb = mk_buffer(SDL_GPU_BUFFERUSAGE_VERTEX, v, sizeof(v));
+    SDL_GPUColorTargetInfo ct[4];
+    SDL_zeroa(ct);
+    for (int i = 0; i < 4; i++) {
+        ct[i].texture = mk_rt(RT_W, RT_H, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, 0);
+        ct[i].clear_color = (SDL_FColor){0, 0, 0, 1};
+        ct[i].load_op = SDL_GPU_LOADOP_CLEAR;
+        ct[i].store_op = SDL_GPU_STOREOP_STORE;
+        if (!ct[i].texture) {
+            return;
+        }
+    }
+    if (!p || !vb) {
+        return;
+    }
+    SDL_GPUCommandBuffer *cb = SDL_AcquireGPUCommandBuffer(S.dev);
+    SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(cb, ct, 4, NULL);
+    SDL_BindGPUGraphicsPipeline(rp, p);
+    SDL_GPUBufferBinding b = {vb, 0};
+    SDL_BindGPUVertexBuffers(rp, 0, &b, 1);
+    push_mvp(cb, 0, 0, 1, 1);
+    push_tint(cb, 0.2f, 0.4f, 0.6f, 1);
+    SDL_DrawGPUPrimitives(rp, 6, 1, 0, 0);
+    SDL_EndGPURenderPass(rp);
+    submit_wait(cb);
+    for (int i = 0; i < 4; i++) {
+        begin_test("%s", names[i]);
+        S.cur->thumb = ct[i].texture;
+        Uint8 *img = download_rt(ct[i].texture, RT_W, RT_H);
+        if (img) {
+            int r, g, bl, a;
+            px_get(img, RT_W, 64, 64, &r, &g, &bl, &a);
+            CK(SDL_abs(r - exp[i][0]) <= 4 && SDL_abs(g - exp[i][1]) <= 4 && SDL_abs(bl - exp[i][2]) <= 4, "got (%d,%d,%d), expected (%d,%d,%d)",
+               r, g, bl, exp[i][0], exp[i][1], exp[i][2]);
+            SDL_free(img);
+        }
+    }
+    SDL_ReleaseGPUBuffer(S.dev, vb);
+    SDL_ReleaseGPUGraphicsPipeline(S.dev, p);
+}
+
 static void sc_rt_chain(void)
 {
     begin_test("S35 RT -> TEXTURE -> RT");
@@ -1745,20 +1802,6 @@ static void sc_errors(void)
     SDL_GPUComputePipeline *cp = SDL_CreateGPUComputePipeline(S.dev, &ci);
     expect_error("COMPUTE PIPELINE", cp == NULL);
 
-    SDL_GPUTextureCreateInfo ti;
-    SDL_zero(ti);
-    ti.type = SDL_GPU_TEXTURETYPE_2D;
-    ti.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
-    ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
-    ti.width = 16;
-    ti.height = 16;
-    ti.layer_count_or_depth = 1;
-    ti.num_levels = 1;
-    ti.sample_count = SDL_GPU_SAMPLECOUNT_4;
-    SDL_ClearError();
-    SDL_GPUTexture *t = SDL_CreateGPUTexture(S.dev, &ti);
-    expect_error("MSAA X4", t == NULL);
-
     /* asked, not created: in debug mode SDL_gpu asserts on an unsupported usage */
     begin_test("ERR COMPUTE STORAGE TEXTURE");
     CK(!SDL_GPUTextureSupportsFormat(S.dev, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTURETYPE_2D,
@@ -1780,8 +1823,9 @@ static void sc_errors(void)
     begin_test("ERR BC7 FORMAT NOT SUPPORTED");
     CK(!SDL_GPUTextureSupportsFormat(S.dev, SDL_GPU_TEXTUREFORMAT_BC7_RGBA_UNORM, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_SAMPLER),
        "BC7 must not be advertised as supported");
-    begin_test("ERR MSAA NOT ADVERTISED");
-    CK(!SDL_GPUTextureSupportsSampleCount(S.dev, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_SAMPLECOUNT_4), "MSAA x4 must not be advertised");
+    begin_test("ERR MSAA INTEGER NOT ADVERTISED");
+    CK(!SDL_GPUTextureSupportsSampleCount(S.dev, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UINT, SDL_GPU_SAMPLECOUNT_4),
+       "multisample must not be advertised for integer formats");
 }
 
 void scenes_init(void)
@@ -1797,6 +1841,7 @@ void scenes_init(void)
     g_multi_vs = mk_shader(multi_gsh, multi_gsh_len, SDL_GPU_SHADERSTAGE_VERTEX, 0, 2);
     g_multi_fs = mk_shader(multi_gsh, multi_gsh_len, SDL_GPU_SHADERSTAGE_FRAGMENT, 0, 2);
     g_mrt_fs = mk_shader(mrt_gsh, mrt_gsh_len, SDL_GPU_SHADERSTAGE_FRAGMENT, 0, 1);
+    g_mrt4_fs = mk_shader(mrt4_gsh, mrt4_gsh_len, SDL_GPU_SHADERSTAGE_FRAGMENT, 0, 1);
     g_samp_nearest = mk_sampler(SDL_GPU_FILTER_NEAREST, SDL_GPU_SAMPLERMIPMAPMODE_NEAREST, SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE);
     g_samp_linear = mk_sampler(SDL_GPU_FILTER_LINEAR, SDL_GPU_SAMPLERMIPMAPMODE_NEAREST, SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE);
 }
@@ -1805,6 +1850,10 @@ void scenes_init(void)
 #include "scenes_storage.c"
 #include "scenes_compute.c"
 #include "scenes_subres.c"
+#include "scenes_bgra.c"
+#include "scenes_hdr.c"
+#include "scenes_rt.c"
+#include "scenes_msaa.c"
 
 void scenes_run_all(void)
 {
@@ -1830,6 +1879,7 @@ void scenes_run_all(void)
     sc_orientation();
     sc_primitives();
     sc_mrt();
+    sc_mrt4();
     sc_rt_chain();
     sc_cycle_upload();
     sc_copies();
@@ -1839,4 +1889,8 @@ void scenes_run_all(void)
     sc_errors();
     sc_compute();
     sc_subres();
+    sc_bgra();
+    sc_hdr();
+    sc_rt_channels();
+    sc_msaa();
 }

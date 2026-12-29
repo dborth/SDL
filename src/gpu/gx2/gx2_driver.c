@@ -19,10 +19,12 @@
   3. This notice may not be removed or altered from any source distribution.
 */
 
-/* Single translation unit of the SDL_gpu -> GX2 driver (order matters: device goes last). */
+/* Single translation unit of the SDL_gpu -> GX2 driver (order matters: the device goes after the rest and the locked entry points last). */
 #include "gx2drv.h"
 #include "gx2_resource.c"
 #include "gx2_render.c"
 #include "gx2_compute.c"
 #include "gx2_blit.c"
+#include "gx2_queue.c"
 #include "gx2_device.c"
+#include "gx2_lock.c"
